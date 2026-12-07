@@ -1,0 +1,8 @@
+# 字体成品走 GitHub Release，绝不入库
+*.ttf
+*.ttc
+*.otf
+*.woff2
+__pycache__/
+*.pyc
+build.log
