@@ -212,9 +212,11 @@ def build_one(CASC, FAMILY, PSNAME, OUT_TTF):
     ns.setName("This Font Software is licensed under the SIL Open Font License, "
                "Version 1.1. This license is available with a FAQ at: "
                "https://scripts.sil.org/OFL", 13, 3, 1, 0x409)
+    # ID0 追加 Sarasa 出处。r.string 是原始 bytes，必须 toUnicode() 解码——
+    # 早先写成 str(r.string) 得到 repr 文本 "b'\\x00\\xa9...'"，把乱码写进了版权字段
     for r in ns.names:
         if r.nameID == 0:
-            r.string = (str(r.string)
+            r.string = (r.toUnicode()
                         + " | CJK glyphs from Sarasa Gothic (SIL OFL 1.1)")
 
     # --- 自检 ---
