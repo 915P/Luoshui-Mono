@@ -586,6 +586,102 @@ def sync_metrics_headers(font):
         setattr(font[htag], fname, int(i))
 
 
+def repair_vmtx(font):
+    """ttfautohint 会在字形表尾部追加一个空字形（hmtx 跟着 +2B），但不补 vmtx：
+
+    结果 vhea.numberOfVMetrics 比 vmtx 数据多 1 项，fontTools 反汇编直接
+    IndexError（垂直排版/校验器全崩）。这里从原始字节手工解析 metrics，
+    补上缺失的尾项（空字形 tsb=0），再同步 header。
+    """
+    if "vmtx" not in font or "vhea" not in font:
+        return False
+    try:
+        font["vmtx"].metrics          # 触发反汇编，正常则无需修复
+        return False
+    except Exception:
+        pass
+    import struct as _s
+    raw = font.reader["vmtx"]
+    order = font.getGlyphOrder()
+    ng = len(order)
+    n = font["vhea"].numberOfVMetrics
+    n = min(n, ng)
+    advs, tsbs = [], []
+    off = 0
+    for _ in range(n):                 # n 个 (advance, tsb) 长项
+        a, t = _s.unpack_from(">Hh", raw, off)
+        advs.append(a); tsbs.append(t); off += 4
+    short = _s.unpack_from(f">{(len(raw) - off) // 2}h", raw, off)
+    tail_adv = advs[-1] if advs else font["head"].unitsPerEm
+    covered = n + len(short)
+    m = {}
+    for i, g in enumerate(order):
+        if i < n:
+            m[g] = (advs[i], tsbs[i])
+        elif i < covered:
+            m[g] = (tail_adv, short[i - n])
+        else:                          # ttfautohint 追加的空字形
+            m[g] = (tail_adv, 0)
+    font["vmtx"].metrics = m
+    sync_metrics_headers(font)
+    print(f"  [repair vmtx] 补 {ng - covered} 项（ttfautohint 追加字形）")
+    return True
+
+
+def add_gdi_tables(font, tmpl):
+    """补齐 GDI 小字号三件表（原版有、我们缺；Explorer/cmd 这类 GDI 路径会读）。
+
+    - VDMX：与字形无关的 ppem→行高表，直接拷原版字节。拷了之后 GDI 的行高
+      选择回到原版行为（无表时 GDI 用 usWinAscent+Descent 合成，与原版不同）。
+    - LTSH：每字形 yPels 按字形名从模板映射，新增字形给模板众数 50。
+    - hdmx：宽度按**我们自己的 advance** 用 GDI MulDiv 同款公式
+      （round-half-up = (adv*ppem + upem/2)//upem）算 —— 与 GDI 无表时的回退
+      计算完全一致 ⇒ 渲染行为零变化，纯粹补齐 parity。
+    """
+    import struct as _s
+    from fontTools.ttLib.tables.DefaultTable import DefaultTable
+    from fontTools.ttLib.tables._h_d_m_x import table__h_d_m_x, _GlyphnamedList
+    import array as _array
+
+    order = font.getGlyphOrder()
+    upem = font["head"].unitsPerEm
+
+    # --- VDMX：原样字节拷贝 ---
+    if "VDMX" in tmpl.reader.tables and "VDMX" not in font:
+        v = DefaultTable("VDMX")
+        v.data = tmpl.reader["VDMX"]
+        font["VDMX"] = v
+
+    # --- LTSH：按字形名映射 ---
+    if "LTSH" in tmpl.reader.tables and "LTSH" not in font:
+        raw = tmpl.reader["LTSH"]
+        ver, n = _s.unpack(">HH", raw[:4])
+        yp = list(raw[4:4 + n])
+        torder = tmpl.getGlyphOrder()
+        tmap = {g: yp[i] for i, g in enumerate(torder) if i < len(yp)}
+        data = _s.pack(">HH", ver, len(order)) + bytes(tmap.get(g, 50) for g in order)
+        lt = DefaultTable("LTSH")
+        lt.data = data
+        font["LTSH"] = lt
+
+    # --- hdmx：17 档 ppem（与原版同档），按 GDI 回退公式算 ---
+    if "hdmx" not in tmpl.reader.tables:
+        return
+    ppems = (11, 12, 13, 15, 16, 17, 19, 21, 24, 27, 29, 32, 33, 37, 42, 46, 50)
+    hmtx = font["hmtx"].metrics
+    rev = font.getReverseGlyphMap()
+    hd = table__h_d_m_x("hdmx")
+    hd.hdmx = {}
+    for ppem in ppems:
+        # hdmx 宽度是 uint8；Sarasa 侧的超宽阿语符号（uniFDFD, adv≈9.8em）
+        # 在 ppem50 会算出 >255，clamp 到上限（原版 Segoe 该字形没这么大，
+        # 属拉丁/阿语 advance 口径差异，GDI 冷门字形 + 大字号，可忽略）
+        ws = _array.array(
+            "B", [min(255, (hmtx[g][0] * ppem + upem // 2) // upem) for g in order])
+        hd.hdmx[ppem] = _GlyphnamedList(rev, ws)
+    font["hdmx"] = hd
+
+
 def _drop_var_devices(obj, depth=0):
     """遍历布局对象，摘掉 VariationIndex(DeltaFormat=0x8000) 设备表。"""
     if depth > 14 or obj is None:
@@ -793,6 +889,12 @@ def build_face(src_key, src_idx, target_cps, metrics_tmpl, name_tmpl,
     except Exception as e:
         print(f"  [hint失败,保留无hint] {label}: {e}")
         hinted = TTFont(tmp1, lazy=False)
+    repair_vmtx(hinted)   # ttfautohint 追加字形后 vmtx 缺尾项（未 hint 路径也可能缺）
+    # gasp：ttfautohint 写成单段 {65535:15}（ClearType 全开，大字有彩边）。
+    # 恢复原版分段策略（微软按 ppem 调的：小字 ClearType、大字灰度平滑）。
+    if "gasp" in metrics_tmpl:
+        hinted["gasp"] = metrics_tmpl["gasp"]
+    add_gdi_tables(hinted, metrics_tmpl)   # hdmx/LTSH/VDMX 三件补齐（模板有则补）
     for p in (tmp1, tmp2):
         if os.path.exists(p):
             os.remove(p)
