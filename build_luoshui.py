@@ -26,14 +26,29 @@ from fontTools.ttLib import TTFont, newTable
 
 SUPER = B.SRC_TTC
 OUT = os.path.join(HERE, "dist-luoshui")
-# 两件套：(底字体, 家族名, PS名, 文件名)
+# 底字体目录：deps/cascadia/（官方 release 解压出的 static 各字重）
+CASC_DIR = os.path.join(HERE, "deps", "cascadia")
+# 两件套：(底字体名, 家族名, PS名, 文件名)
 #   IDE 版 = Cascadia Mono 底，无连字（编辑器里 != 字字分明）
 #   Term 版 = Cascadia Code 底，带连字（终端看 -> => 舒服）
 VARIANTS = [
-    ("/media/xing/Windows-SSD/Windows/Fonts/CascadiaMono.ttf",
-     "LuoShui Mono", "LuoShuiMono", "LuoShuiMono-IDE.ttf"),
-    ("/media/xing/Windows-SSD/Windows/Fonts/CascadiaCode.ttf",
-     "LuoShui Mono Term", "LuoShuiMonoTerm", "LuoShuiMono-Term.ttf"),
+    ("Mono", "LuoShui Mono", "LuoShuiMono", "LuoShuiMono-IDE"),
+    ("Code", "LuoShui Mono Term", "LuoShuiMonoTerm", "LuoShuiMono-Term"),
+]
+
+# 字重档位 —— 与 Sarasa Mono SC 逐档对齐（用户：see what Sarasa does and keep same）。
+# 每项: (档名, Sarasa ID2, usWeightClass, fsSelection, ID1 后缀, ID2 文本,
+#        ID17 文本, PS 名后缀, Cascadia static 风格名, macStyle)
+#   照抄 Sarasa 惯例：400/700 走纯家族名(ID1=家族)，其余 ID1 带档名后缀、
+#   ID16/17 归入统一 typographic family；XLight 档 ID1/ID17 用 XLight/ExtraLight
+#   混排（Sarasa: ID1='…XLight' ID6='…-ExtraLight' ID17='ExtraLight'）。
+WEIGHTS = [
+    # 档名    Sarasa-ID2  wt   fsSel   ID1后缀      ID2      ID17         PS后缀
+    ("XLight",   "Regular", 200, 0x0C0, " XLight",    "Regular", "ExtraLight", "ExtraLight", "ExtraLight", 0),
+    ("Light",    "Regular", 300, 0x0C0, " Light",     "Regular", "Light",      "Light",      "Light",      0),
+    ("",         "Regular", 400, 0x0C0, "",           "Regular", "Regular",    "Regular",    "Regular",    0),
+    ("SemiBold", "Regular", 600, 0x0C0, " SemiBold",  "Regular", "SemiBold",   "SemiBold",   "SemiBold",   0),
+    ("",         "Bold",    700, 0x0A0, "",           "Bold",    "Bold",       "Bold",       "Bold",       1),
 ]
 
 # CJK-ish 码位段（Sarasa 有、Cascadia 大多没有的全角/汉字/注音/标点）
@@ -48,15 +63,37 @@ def in_cjk(cp):
     return any(a <= cp <= b for a, b in CJK_RANGES)
 
 
-def find_sarasa_mono_sc():
+def find_sarasa_mono_sc(w):
+    """按档位找 Sarasa Mono SC face：w = WEIGHTS 项。"""
     from fontTools.ttLib import TTCollection
+    _, id2, *_ = w
+    want_id1 = ("Sarasa Mono SC" + w[4]).strip()
     coll = TTCollection(SUPER, lazy=True)
     for i, f in enumerate(coll.fonts):
         n1 = f["name"].getDebugName(1) or ""
         n2 = f["name"].getDebugName(2) or ""
-        if n1 in ("Sarasa Mono SC", "等距更纱黑体 SC") and n2 == "Regular":
+        if n1 == want_id1 and n2 == id2:
             return i
-    raise SystemExit("找不到 Sarasa Mono SC Regular face")
+        # 中文发行版 ID1 可能是「等距更纱黑体 SC」系
+        if n1.startswith("等距更纱黑体 SC") and n1[len("等距更纱黑体 SC"):] == w[4].strip() \
+                and n2 == id2:
+            return i
+    raise SystemExit(f"找不到 Sarasa Mono SC face: ID1={want_id1!r} ID2={id2!r}")
+
+
+def find_cascadia(kind, style):
+    """官方 release 解压目录里找 static 底字体（kind=Mono/Code, style=ExtraLight…Bold）。"""
+    import glob
+    pats = [os.path.join(CASC_DIR, "**", f"Cascadia{kind}-{style}.ttf"),
+            os.path.join(CASC_DIR, f"Cascadia{kind}-{style}.ttf")]
+    if style == "Regular":   # 兼容无后缀的 Regular 文件名
+        pats += [os.path.join(CASC_DIR, "**", f"Cascadia{kind}.ttf"),
+                 os.path.join(CASC_DIR, f"Cascadia{kind}.ttf")]
+    for p in pats:
+        hits = sorted(glob.glob(p, recursive=True))
+        if hits:
+            return hits[0]
+    raise SystemExit(f"缺 Cascadia{kind}-{style} 底字体（在 {CASC_DIR} 下找过 {pats}）")
 
 
 def scale_glyphs(font, k, only=None):
@@ -92,10 +129,19 @@ def shift_glyphs_y(font, dy, only=None):
         gl.recalcBounds(glyf)
 
 
-def build_one(CASC, FAMILY, PSNAME, OUT_TTF):
+def build_one(kind, FAMILY, PSNAME, OUT_BASE, w):
+    """w = WEIGHTS 项（档名, Sarasa-ID2, usWeight, fsSel, ID1后缀, ID2文本,
+    ID17文本, PS后缀, Cascadia风格名, macStyle）。"""
+    _, id2_txt, wt, fs_sel, id1_suf, id2_text, id17, ps_suf, casc_style, macstyle = w
+    CASC = find_cascadia(kind, casc_style)
     os.makedirs(OUT, exist_ok=True)
     if not os.path.exists(CASC):
         raise SystemExit(f"缺底字体: {CASC}")
+    # 档名（文件名/日志）：ID1 后缀优先；Bold 档 ID1 无后缀（靠 ID2=Bold 识别），
+    # 若只用 id1_suf 会把 Bold 算成 Regular → 文件名冲突覆盖掉 Regular 档（实测踩过）
+    style = id1_suf.strip() or ("Bold" if id2_text == "Bold" else "Regular")
+    out_name = OUT_BASE + ("" if style == "Regular" else f"-{style}") + ".ttf"
+    print(f"--- {FAMILY} {style} ← {os.path.basename(CASC)}")
 
     casc = TTFont(CASC, lazy=False)
     upem = casc["head"].unitsPerEm
@@ -103,7 +149,7 @@ def build_one(CASC, FAMILY, PSNAME, OUT_TTF):
     target_cjk_adv = 2 * casc_adv
     print(f"Cascadia: upem={upem} adv(A)={casc_adv} → CJK 目标 adv={target_cjk_adv}")
 
-    idx = find_sarasa_mono_sc()
+    idx = find_sarasa_mono_sc(w)
     src = TTFont(SUPER, fontNumber=idx, lazy=False)
     src_upem = src["head"].unitsPerEm
     src_adv = src["hmtx"][src.getBestCmap()[0x4E00]][0]  # 汉字“一”实际全角宽
@@ -181,12 +227,12 @@ def build_one(CASC, FAMILY, PSNAME, OUT_TTF):
     hhea = casc["hhea"]
     hhea.ascent, hhea.descent, hhea.lineGap = asc, -desc, gap
 
-    # --- cmd/FF_MODERN 标记 ---
+    # --- cmd/FF_MODERN 标记（各档同款）+ 字重度量 ---
     casc["post"].isFixedPitch = 1
     casc["post"].italicAngle = 0
-    casc["head"].macStyle = 0
-    os2.fsSelection = (os2.fsSelection & ~0x21) | 0x40  # 清 bold/italic，置 REGULAR
-    os2.usWeightClass = 400
+    casc["head"].macStyle = macstyle          # Bold 档置 head.macStyle bit0
+    os2.fsSelection = (os2.fsSelection & ~0x61) | fs_sel  # 清 italic/bold/regular
+    os2.usWeightClass = wt
     po = os2.panose
     po.bProportion = 9  # 等宽
     po.bFamilyType = 2  # Sans Serif（原值若非法顺手规范）
@@ -198,16 +244,18 @@ def build_one(CASC, FAMILY, PSNAME, OUT_TTF):
     except Exception as e:
         print("codepage 合并跳过:", e)
 
-    # --- 名字：家族/样式；保留 Cascadia 版权与 OFL 条款 ---
+    # --- 名字：按 Sarasa 惯例分档（ID16/17 统一入家族，400/700 走纯名）---
     ns = casc["name"]
     for nid in (1, 4, 6, 16, 17, 2, 13):
         ns.names = [r for r in ns.names if r.nameID != nid]
-    ns.setName(FAMILY, 1, 3, 1, 0x409)
-    ns.setName("Regular", 2, 3, 1, 0x409)
-    ns.setName(FAMILY, 4, 3, 1, 0x409)
-    ns.setName(PSNAME, 6, 3, 1, 0x409)
+    id1 = FAMILY + id1_suf
+    id4 = (FAMILY + id1_suf + (" Bold" if id2_text == "Bold" else "")).strip()
+    ns.setName(id1, 1, 3, 1, 0x409)
+    ns.setName(id2_text, 2, 3, 1, 0x409)
+    ns.setName(id4 or FAMILY, 4, 3, 1, 0x409)
+    ns.setName(f"{PSNAME}-{ps_suf}", 6, 3, 1, 0x409)
     ns.setName(FAMILY, 16, 3, 1, 0x409)
-    ns.setName("Regular", 17, 3, 1, 0x409)
+    ns.setName(id17, 17, 3, 1, 0x409)
     # ID13 换掉原版"Microsoft supplied font…"声明：衍生物授权是 OFL，与 MS EULA 措辞冲突
     ns.setName("This Font Software is licensed under the SIL Open Font License, "
                "Version 1.1. This license is available with a FAQ at: "
@@ -236,19 +284,50 @@ def build_one(CASC, FAMILY, PSNAME, OUT_TTF):
     # 删除与钉死后逐点等价；CJK 本就是静态字形，VF 状态反而会让拉丁变粗而 CJK 不变）。
     # 顺带清过期 DSIG（内容已改，签名无效）。gvar 的 glyphCount 还是 graft 前的旧值，
     # fontTools 反汇编会 assert——用 del 走原始字节绕开，不要 instantiate。
+    gasp = casc["gasp"] if "gasp" in casc else None   # Cascadia 自带分段，防 ttfautohint 覆盖
     for t in ("fvar", "gvar", "cvar", "avar", "HVAR", "STAT", "DSIG"):
         if t in casc:
             del casc[t]
 
-    out = OUT_TTF if os.path.isabs(OUT_TTF) else os.path.join(OUT, OUT_TTF)
-    casc.save(out)
+    # --- hint：Windows GDI/ClearType 小字号靠 hint 做像素对齐。LuoShui 此前
+    #     完全无 hint（裸渲染），ClearType 下笔画亚像素位置不齐 → 粗细不均 + 锯齿。---
+    glyf = casc["glyf"]
+    for _g in casc.getGlyphOrder():
+        glyf[_g].recalcBounds(glyf)
+    B.sync_metrics_headers(casc)
+    os.makedirs(B.TMP_DIR, exist_ok=True)
+    tmp1 = os.path.join(B.TMP_DIR, f"_ls_raw_{abs(hash(out_name)) % 10**8}.ttf")
+    tmp2 = os.path.join(B.TMP_DIR, f"_ls_hint_{abs(hash(out_name)) % 10**8}.ttf")
+    casc.save(tmp1)
+    del casc
+    try:
+        B.run_hint(tmp1, tmp2)
+        hinted = TTFont(tmp2, lazy=False)
+    except Exception as e:
+        print("  [hint失败,保留无hint]:", e)
+        hinted = TTFont(tmp1, lazy=False)
+    B.repair_vmtx(hinted)          # ttfautohint 追加空字形后 vmtx 缺尾项
+    if gasp is not None:
+        hinted["gasp"] = gasp      # 覆盖 ttfautohint 写的单段 {65535:15}
+    for p in (tmp1, tmp2):
+        if os.path.exists(p):
+            os.remove(p)
+
+    out = os.path.join(OUT, out_name)
+    hinted.save(out)
     print("SAVED →", out, f"({os.path.getsize(out)/1e6:.1f} MB)")
 
 
 def main():
+    only = sys.argv[1] if len(sys.argv) > 1 else None   # 如 python3 build_luoshui.py Bold
     for v in VARIANTS:
-        print("=" * 10, v[1])
-        build_one(*v)
+        for w in WEIGHTS:
+            # 与 build_one 的 style 同款算法（否则 only=Regular 会连带跑 Bold）
+            style = w[4].strip() or ("Bold" if w[5] == "Bold" else "Regular")
+            if only and only.lower() not in (style.lower(), w[7].lower()):
+                continue
+            print("=" * 10, v[1], style)
+            build_one(*v, w)
 
 
 if __name__ == "__main__":

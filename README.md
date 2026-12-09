@@ -7,10 +7,14 @@ Latin on an exact **1:2 grid** with full CJK coverage grafted from Sarasa Gothic
 
 ## Variants
 
-| Font | Base | Ligatures | For |
-|---|---|---|---|
-| `LuoShui Mono` | Cascadia Mono | no | editors / IDEs |
-| `LuoShui Mono Term` | Cascadia Code | yes (`calt`) | terminals |
+| Font | Base | Ligatures | Weights | For |
+|---|---|---|---|---|
+| `LuoShui Mono` | Cascadia Mono | no | XLight → Bold | editors / IDEs |
+| `LuoShui Mono Term` | Cascadia Code | yes (`calt`) | XLight → Bold | terminals |
+
+Each variant ships **five weights** — XLight (200), Light (300), Regular (400),
+SemiBold (600), Bold (700), matched one-to-one with Sarasa Gothic's own
+weight ladder — for **10 fonts** in total.
 
 Download from the [Releases](../../releases) page.
 
@@ -26,8 +30,15 @@ Download from the [Releases](../../releases) page.
   union of upstream coverage.
 - **Tuned line metrics** — line height 1.30 em, baseline at 71.4 % of the
   line box; CJK fits the ascender without crowding the line above.
-- **Static Regular** — variable tables (`fvar`/`gvar`/`avar`/`cvar`/`HVAR`)
-  stripped; exactly one face per family, `fc-query` clean.
+- **Hinted for Windows** — every glyph carries TrueType instructions generated
+  by `ttfautohint -c` (ClearType mode), including all 31,040 CJK glyphs. Earlier
+  builds shipped CJK unhinted, which rendered with uneven stem weights and
+  visible stair-stepping under GDI/ClearType (Linux grayscale AA hid it).
+- **Static, five weights** — variable tables (`fvar`/`gvar`/`avar`/`cvar`/
+  `HVAR`/`STAT`) stripped; one face per weight per variant, `fc-query` clean.
+  Weight naming follows Sarasa Gothic's convention: the base name carries
+  Regular and Bold, while XLight / Light / SemiBold get their own family names
+  and all five group under one typographic family (IDs 16/17).
 - **OFL-clean build** — no Microsoft glyph data anywhere in the pipeline;
   upstream copyright notices plus the OFL license are embedded in the fonts'
   `name` table (IDs 0 / 13 / 14).
@@ -36,12 +47,14 @@ Download from the [Releases](../../releases) page.
 
 ```bash
 pip install fonttools
-# 1. edit source paths in build_luoshui.py → VARIANTS (Cascadia Mono/Code)
-#    and SRC_TTC in build.py (Sarasa-SuperTTC)
+# 1. put the official Cascadia release's static TTFs under deps/cascadia/static/
+#    (Cascadia{Mono,Code}-{ExtraLight,Light,Regular,SemiBold,Bold}.ttf)
+#    and point SRC_TTC in build.py at Sarasa-SuperTTC.ttc
 # 2. run
-python3 build_luoshui.py
-# → dist-luoshui/LuoShuiMono-IDE.ttf
-# → dist-luoshui/LuoShuiMono-Term.ttf
+python3 build_luoshui.py            # all 10 fonts
+python3 build_luoshui.py Bold       # …or just one weight (Regular/Bold/…)
+# → dist-luoshui/LuoShuiMono-IDE{,-XLight,-Light,-SemiBold,-Bold}.ttf
+# → dist-luoshui/LuoShuiMono-Term{,-XLight,-Light,-SemiBold,-Bold}.ttf
 ```
 
 `build.py` is the shared glyph-grafting library used by this build. Its
