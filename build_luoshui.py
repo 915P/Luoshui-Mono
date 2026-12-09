@@ -25,7 +25,12 @@ import build as B  # 复用 graft_cmap / graft_all_glyphs / 抓取工具
 from fontTools.ttLib import TTFont, newTable
 
 SUPER = B.SRC_TTC
-OUT = os.path.join(HERE, "dist-luoshui")
+# 双版本发行（照 Sarasa 惯例：hinted 用主目录名，unhinted 加 -Unhinted 后缀，
+# 两版家族名相同 → 用户二选一安装）。
+#   LUOSHUI_HINT=1（默认）→ dist-luoshui/          hinted
+#   LUOSHUI_HINT=0         → dist-luoshui-unhinted/ unhinted
+HINT = os.environ.get("LUOSHUI_HINT", "1") == "1"
+OUT = os.path.join(HERE, "dist-luoshui" if HINT else "dist-luoshui-unhinted")
 # 底字体目录：deps/cascadia/（官方 release 解压出的 static 各字重）
 CASC_DIR = os.path.join(HERE, "deps", "cascadia")
 # 两件套：(底字体名, 家族名, PS名, 文件名)
@@ -289,29 +294,37 @@ def build_one(kind, FAMILY, PSNAME, OUT_BASE, w):
         if t in casc:
             del casc[t]
 
-    # --- hint：Windows GDI/ClearType 小字号靠 hint 做像素对齐。LuoShui 此前
-    #     完全无 hint（裸渲染），ClearType 下笔画亚像素位置不齐 → 粗细不均 + 锯齿。---
+    # --- hint 双分支 ---
+    # HINT=1: ttfautohint -c 全字形生成 ClearType 指令（GDI 小字号像素对齐）
+    # HINT=0: 纯 unhinted —— 剥掉 Cascadia 自带的拉丁指令 + 删 hint 表
     glyf = casc["glyf"]
     for _g in casc.getGlyphOrder():
         glyf[_g].recalcBounds(glyf)
     B.sync_metrics_headers(casc)
-    os.makedirs(B.TMP_DIR, exist_ok=True)
-    tmp1 = os.path.join(B.TMP_DIR, f"_ls_raw_{abs(hash(out_name)) % 10**8}.ttf")
-    tmp2 = os.path.join(B.TMP_DIR, f"_ls_hint_{abs(hash(out_name)) % 10**8}.ttf")
-    casc.save(tmp1)
-    del casc
-    try:
-        B.run_hint(tmp1, tmp2)
-        hinted = TTFont(tmp2, lazy=False)
-    except Exception as e:
-        print("  [hint失败,保留无hint]:", e)
-        hinted = TTFont(tmp1, lazy=False)
-    B.repair_vmtx(hinted)          # ttfautohint 追加空字形后 vmtx 缺尾项
-    if gasp is not None:
-        hinted["gasp"] = gasp      # 覆盖 ttfautohint 写的单段 {65535:15}
-    for p in (tmp1, tmp2):
-        if os.path.exists(p):
-            os.remove(p)
+
+    if HINT:
+        os.makedirs(B.TMP_DIR, exist_ok=True)
+        tmp1 = os.path.join(B.TMP_DIR, f"_ls_raw_{abs(hash(out_name)) % 10**8}.ttf")
+        tmp2 = os.path.join(B.TMP_DIR, f"_ls_hint_{abs(hash(out_name)) % 10**8}.ttf")
+        casc.save(tmp1)
+        del casc
+        try:
+            B.run_hint(tmp1, tmp2)
+            hinted = TTFont(tmp2, lazy=False)
+        except Exception as e:
+            print("  [hint失败,保留无hint]:", e)
+            hinted = TTFont(tmp1, lazy=False)
+        B.repair_vmtx(hinted)      # ttfautohint 追加空字形后 vmtx 缺尾项
+        if gasp is not None:
+            hinted["gasp"] = gasp  # 覆盖 ttfautohint 写的单段 {65535:15}
+        for p in (tmp1, tmp2):
+            if os.path.exists(p):
+                os.remove(p)
+    else:
+        n = B.strip_hint(casc)      # 剥掉 Cascadia 自带拉丁指令，避免混合状态
+        print(f"  [unhinted] 剥 {n} 个字形指令 + 删 fpgm/prep/cvt "
+              f"（gasp 保留 Cascadia 分段）")
+        hinted = casc
 
     out = os.path.join(OUT, out_name)
     hinted.save(out)

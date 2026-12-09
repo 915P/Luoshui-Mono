@@ -3,6 +3,8 @@
 *.ttc
 *.otf
 *.woff2
+# 构建源（Cascadia 官方 release 解压件，OFL，不入库）
+deps/
 __pycache__/
 *.pyc
 build.log
